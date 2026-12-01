@@ -1,39 +1,69 @@
-// Glowmoth's hand-in program.
-//
-// The grader runs this file with Node 22, standard library only, in a
-// container with no network: it mirrors game/ and screenshots/ from beside
-// this file into the grading output directory, then asks the vendored
-// make.fun library to write the dossier that describes them. The dossier
-// is only written after both folders are mirrored, so it can only describe
-// what was actually handed in.
-//
-// Run it by hand while developing like this:
-//
-//   MAKEFUN_OUTPUT_DIR=out node main.ts
-//
-// Outside the grader the output directory comes from MAKEFUN_OUTPUT_DIR;
-// inside the grader it defaults to /output. Run it twice: both runs must
-// write identical bytes.
+/**
+ * Glowmoth's hand-in — the packing list for this arcade entry.
+ *
+ * The grader hands this file two things and nothing else: a read-only copy
+ * of the repository, sitting beside this file, and an empty folder to fill.
+ * This file's whole job is to lay out exactly what was handed in — the
+ * playable game and the screenshots taken of it — and then ask the vendored
+ * make.fun library to write the manifest (dossier.json) that describes that
+ * layout. The manifest is written last on purpose: it can only describe
+ * files that are already in place, so what the judge reads is exactly what
+ * was packed, never a promise about files still to come. If a folder is
+ * missing from the repository, it is missing from the packed entry too —
+ * the packer invents nothing and renames nothing.
+ *
+ * Nothing here reaches the network, installs anything, or depends on the
+ * machine it runs on: Node 22's standard library only, one CPU, ten
+ * seconds. Run it by hand while developing with:
+ *
+ *   MAKEFUN_OUTPUT_DIR=out node main.ts
+ *
+ * Outside the grader the destination comes from MAKEFUN_OUTPUT_DIR; inside
+ * the grader it is /output. Run it twice and the two outputs are identical
+ * byte for byte — the grader runs it twice and requires exactly that.
+ */
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+import * as makefun from './vendor/makefun-game.ts';
 
-const repoDir = fileURLToPath(new URL('.', import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// Where the repository sits, and where the packed entry must land.
+const repoRoot = fileURLToPath(new URL('.', import.meta.url));
+const packingDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-// Mirror the entry's two folders into the output directory.
-mkdirSync(outputDir, { recursive: true });
-cpSync(join(repoDir, 'game'), join(outputDir, 'game'), { recursive: true });
-if (existsSync(join(repoDir, 'screenshots'))) {
-  cpSync(join(repoDir, 'screenshots'), join(outputDir, 'screenshots'), { recursive: true });
+// Copy one folder's whole tree, file by file, so the packed copy holds
+// exactly the bytes the repository holds — no extra files, none missing.
+function packTree(fromDir: string, toDir: string): void {
+  mkdirSync(toDir, { recursive: true });
+  for (const child of readdirSync(fromDir, { withFileTypes: true })) {
+    const source = join(fromDir, child.name);
+    const target = join(toDir, child.name);
+    if (child.isDirectory()) {
+      packTree(source, target);
+    } else if (child.isFile()) {
+      copyFileSync(source, target);
+    }
+  }
 }
 
-// The sealed scorer's caps, as the kit documents them: the dossier's
-// prose is capped at 160 KiB, at most four screenshots of 256 KiB each,
-// and game/ stays inside 993 entries, 48 MiB, and 1,000-byte paths.
-const caps: DossierCaps = {
+mkdirSync(packingDir, { recursive: true });
+packTree(join(repoRoot, 'game'), join(packingDir, 'game'));
+const shotsDir = join(repoRoot, 'screenshots');
+if (existsSync(shotsDir)) {
+  packTree(shotsDir, join(packingDir, 'screenshots'));
+}
+
+// The sealed scorer's limits, as the kit documents them: the manifest's
+// prose stops at 160 KiB, at most four screenshots of 256 KiB each, and the
+// game itself stays inside 993 entries, 48 MiB, and 1,000-byte paths.
+const sealedCaps: makefun.DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -42,13 +72,16 @@ const caps: DossierCaps = {
 };
 
 try {
-  writeFileSync(join(outputDir, 'dossier.json'), buildDossier(outputDir, caps));
-  console.log(`dossier.json written to ${outputDir}`);
-} catch (err) {
-  if (err instanceof DossierError) {
-    console.error(`hand-in failed: ${err.message}`);
+  writeFileSync(
+    join(packingDir, 'dossier.json'),
+    makefun.buildDossier(packingDir, sealedCaps),
+  );
+  console.log(`dossier.json written to ${packingDir}`);
+} catch (fault) {
+  if (fault instanceof makefun.DossierError) {
+    console.error(`hand-in failed: ${fault.message}`);
     process.exitCode = 1;
   } else {
-    throw err;
+    throw fault;
   }
 }
